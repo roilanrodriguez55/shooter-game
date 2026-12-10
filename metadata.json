@@ -1,0 +1,6 @@
+{
+  "name": "Sector 09 LAN Tactical FPS",
+  "description": "Multijugador FPS 3D táctico en red local (LAN) con Three.js, físicas deterministas, audio espacial HRTF y bots con IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
