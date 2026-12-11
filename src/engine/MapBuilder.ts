@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   ARENA_HALF_X,
   ARENA_HALF_Z,
@@ -13,6 +14,50 @@ import {
   createCrateTextures,
   createMetalTextures
 } from './Textures.ts';
+import { loadModel } from './Models.ts';
+
+// Uniformly scales a GLB into `size`, feet on base.y, centred on base.x/z
+function fitProp(src: THREE.Object3D, size: THREE.Vector3, base: THREE.Vector3): THREE.Group {
+  const model = src.clone(true);
+  const ext = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+  if (ext.x > ext.z !== size.x > size.z) model.rotation.y = Math.PI / 2; // align long axis
+
+  const box = new THREE.Box3().setFromObject(model);
+  const e = box.getSize(new THREE.Vector3());
+  const c = box.getCenter(new THREE.Vector3());
+  const s = Math.min(size.x / e.x, size.y / e.y, size.z / e.z);
+  model.scale.setScalar(s);
+  model.position.set(-c.x * s, -box.min.y * s, -c.z * s);
+
+  const wrap = new THREE.Group();
+  wrap.add(model);
+  wrap.position.copy(base);
+  wrap.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.castShadow = true;
+      o.receiveShadow = true;
+    }
+  });
+  return wrap;
+}
+
+// Adds the prop once its GLB loads; the fallback meshes are removed at that point
+function addProp(
+  scene: THREE.Scene,
+  path: string,
+  size: THREE.Vector3,
+  base: THREE.Vector3,
+  fallback: THREE.Object3D[] = []
+): void {
+  loadModel(path)
+    .then((gltf: GLTF) => {
+      for (const f of fallback) scene.remove(f);
+      scene.add(fitProp(gltf.scene, size, base));
+    })
+    .catch(() => {
+      // Keep the fallback meshes when the model fails to load
+    });
+}
 
 function createFloorMarkingTexture(): THREE.CanvasTexture {
   const size = 512;
@@ -190,7 +235,10 @@ export function buildIndustrialArena(
       const rimGeo = new THREE.TorusGeometry(0.28, 0.02, 6, 16);
       rimGeo.rotateX(Math.PI / 2);
 
-      for (const offsetZ of [-0.34, 0.34]) {
+      for (const [offsetZ, barrel] of [
+        [-0.34, 'Barrel_01'],
+        [0.34, 'Barrel_02']
+      ] as const) {
         const drumGrp = new THREE.Group();
         const body = new THREE.Mesh(drumGeo, drumMat);
         body.castShadow = true;
@@ -204,8 +252,51 @@ export function buildIndustrialArena(
         drumGrp.add(body, rimTop, rimMid, rimBot);
         drumGrp.position.set(cx, 0.525, cz + offsetZ);
         scene.add(drumGrp);
+        addProp(
+          scene,
+          `models/props/${barrel}/${barrel}.gltf`,
+          new THREE.Vector3(0.56, 1.05, 0.56),
+          new THREE.Vector3(cx, 0, cz + offsetZ),
+          [drumGrp]
+        );
       }
       continue;
+    }
+
+    // Jersey barriers: the box is only the fallback until the road barrier GLB loads
+    if (box.id.startsWith('barrier_') || box.id.startsWith('cover_')) {
+      const fallback = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), wallMat);
+      fallback.position.set(cx, cy, cz);
+      fallback.castShadow = true;
+      fallback.receiveShadow = true;
+      scene.add(fallback);
+      addProp(
+        scene,
+        'models/props/concrete_road_barrier/concrete_road_barrier.gltf',
+        new THREE.Vector3(sx, sy, sz),
+        new THREE.Vector3(cx, box.minY, cz),
+        [fallback]
+      );
+      continue;
+    }
+
+    // Decorative ammo boxes beside and on top of the stack (the box stays as the collision visual)
+    if (box.id.startsWith('ammo_stack_')) {
+      const ammoSize = new THREE.Vector3(0.6, 0.4, 0.4);
+      const ammoPath = 'models/props/ammo_box/ammo_box.gltf';
+      addProp(scene, ammoPath, ammoSize, new THREE.Vector3(box.minX - 0.8, 0, cz));
+      addProp(scene, ammoPath, ammoSize, new THREE.Vector3(box.maxX + 0.8, 0, cz));
+      addProp(scene, ammoPath, ammoSize, new THREE.Vector3(cx, box.maxY, cz));
+    }
+
+    // Decorative cardboard box on top of the corner crates
+    if (/^crate_[nsew]{2}_1$/.test(box.id)) {
+      addProp(
+        scene,
+        'models/props/cardboard_box_01/cardboard_box_01.gltf',
+        new THREE.Vector3(1.0, 0.6, 1.0),
+        new THREE.Vector3(cx, box.maxY, cz)
+      );
     }
 
     instancedBuckets[box.material].push(box);

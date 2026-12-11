@@ -903,7 +903,7 @@ export default function App() {
           activeIds.add(r.id);
           let avatar = remoteAvatars.get(r.id);
           if (!avatar) {
-            avatar = new RemoteAvatar(r.isBot);
+            avatar = new RemoteAvatar(r.isBot, remoteAvatars.size);
             remoteAvatars.set(r.id, avatar);
             gameRenderer.scene.add(avatar.group);
           }
