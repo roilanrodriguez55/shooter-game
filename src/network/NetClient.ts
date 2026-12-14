@@ -33,6 +33,7 @@ export interface NetCallbacks {
   onHitEvent: (ev: HitEventMessage) => void;
   onKillEvent: (ev: KillEventMessage) => void;
   onDisconnect: () => void;
+  onError: (message: string) => void;
 }
 
 export class NetClient {
@@ -60,7 +61,12 @@ export class NetClient {
     this.callbacks = callbacks;
   }
 
-  public connect(hostOrUrl: string, playerName: string, botConfig: BotConfig): void {
+  public connect(
+    hostOrUrl: string,
+    playerName: string,
+    botConfig: BotConfig,
+    opts: { room?: string | null; socket?: WebSocket } = {}
+  ): void {
     this.disconnect();
 
     let wsUrl: string;
@@ -73,8 +79,9 @@ export class NetClient {
       const cleanHost = hostOrUrl.trim() || window.location.host;
       wsUrl = `${protocol}//${cleanHost}/ws`;
     }
+    if (opts.room) wsUrl += `?room=${encodeURIComponent(opts.room)}`;
 
-    const ws = new WebSocket(wsUrl);
+    const ws = opts.socket ?? new WebSocket(wsUrl);
     this.ws = ws;
 
     ws.onopen = () => {
@@ -230,6 +237,10 @@ export class NetClient {
 
       case 'pong':
         this.pingMs = Math.round(performance.now() - msg.clientTime);
+        break;
+
+      case 'error':
+        this.callbacks.onError(msg.message);
         break;
     }
   }

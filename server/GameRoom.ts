@@ -1,4 +1,3 @@
-import type { WebSocket } from 'ws';
 import {
   PHYSICS,
   SNAPSHOT_INTERVAL_TICKS,
@@ -24,16 +23,26 @@ import type {
   HitZone,
   MatchPhase,
   PlayerInput,
+  RoomListing,
   RoomSettings,
+  RoomVisibility,
   ServerToClientMessage,
   Vec3,
   WeaponId
 } from '../shared/types.ts';
 import { BotBrain } from './BotAI.ts';
 
+// Structural subset of ws.WebSocket so the room also runs in the browser.
+export interface RoomSocket {
+  readyState: number;
+  send(data: string): void;
+  on(ev: 'message', cb: (raw: { toString(): string }) => void): void;
+  on(ev: 'close', cb: () => void): void;
+}
+
 interface ServerEntity {
   state: EntityState;
-  ws: WebSocket | null;
+  ws: RoomSocket | null;
   brain: BotBrain | null;
   pendingInputs: PlayerInput[];
   fireCooldown: number;
@@ -56,7 +65,30 @@ export class GameRoom {
   private port: number;
   private ammoPickups: AmmoPickupState[] = [];
 
-  constructor(port: number, serverLanUrls: string[]) {
+  private id: string;
+  private name: string;
+  private visibility: RoomVisibility;
+  private maxPlayers: number;
+  // Rooms created with an explicit botConfig keep it; a joiner must not override it.
+  private configLocked: boolean;
+
+  constructor(
+    port: number,
+    serverLanUrls: string[],
+    opts: {
+      id?: string;
+      name?: string;
+      visibility?: RoomVisibility;
+      maxPlayers?: number;
+      botConfig?: BotConfig;
+    } = {}
+  ) {
+    this.id = opts.id ?? 'lan';
+    this.name = opts.name ?? 'Sector 09 Arena';
+    this.visibility = opts.visibility ?? 'public';
+    this.maxPlayers = opts.maxPlayers ?? 12;
+    if (opts.botConfig) this.applyBotConfig(opts.botConfig);
+    this.configLocked = !!opts.botConfig;
     this.port = port;
     this.serverLanUrls = serverLanUrls;
     this.ammoPickups = AMMO_PICKUP_LOCATIONS.map((loc) => ({
@@ -70,11 +102,48 @@ export class GameRoom {
 
   public getRoomSettings(): RoomSettings {
     return {
+      roomId: this.id,
+      roomName: this.name,
+      visibility: this.visibility,
+      maxPlayers: this.maxPlayers,
       phase: this.phase,
       hostId: this.hostId,
       botConfig: { ...this.botConfig },
       serverLanUrls: this.serverLanUrls,
       port: this.port
+    };
+  }
+
+  public getHumanCount(): number {
+    let n = 0;
+    for (const e of this.entities.values()) if (!e.state.isBot) n += 1;
+    return n;
+  }
+
+  public isFull(): boolean {
+    return this.getHumanCount() >= this.maxPlayers;
+  }
+
+  public getListing(): RoomListing {
+    const humans = this.getHumanCount();
+    return {
+      id: this.id,
+      name: this.name,
+      visibility: this.visibility,
+      playerCount: humans,
+      maxPlayers: this.maxPlayers,
+      botCount: this.entities.size - humans,
+      phase: this.phase
+    };
+  }
+
+  private applyBotConfig(c: BotConfig): void {
+    const fill = !!c.fill;
+    const count = Math.round(Number(c.count)) || 0;
+    this.botConfig = {
+      count: fill ? clamp(count, 2, Math.max(2, this.maxPlayers)) : clamp(count, 0, 10),
+      difficulty: c.difficulty === 'easy' || c.difficulty === 'hard' ? c.difficulty : 'normal',
+      fill
     };
   }
 
@@ -105,7 +174,7 @@ export class GameRoom {
     };
   }
 
-  public handleConnection(ws: WebSocket): string {
+  public handleConnection(ws: RoomSocket): string {
     const id = `p_${this.nextClientId++}`;
 
     ws.on('message', (raw) => {
@@ -124,20 +193,20 @@ export class GameRoom {
     return id;
   }
 
-  private onClientMessage(id: string, ws: WebSocket, msg: ClientToServerMessage): void {
+  private onClientMessage(id: string, ws: RoomSocket, msg: ClientToServerMessage): void {
     switch (msg.type) {
       case 'join': {
         if (this.entities.has(id)) return;
+        if (this.isFull()) {
+          this.send(ws, { type: 'error', message: 'Sala llena' });
+          return;
+        }
         const cleanName =
           (msg.name || `Operador_${id}`).trim().slice(0, 18) || `Operador_${id}`;
         if (!this.hostId) {
           this.hostId = id;
-          if (msg.botConfig) {
-            this.botConfig = {
-              count: clamp(Math.round(msg.botConfig.count), 0, 10),
-              difficulty: msg.botConfig.difficulty
-            };
-            this.syncBotPopulation();
+          if (msg.botConfig && !this.configLocked) {
+            this.applyBotConfig(msg.botConfig);
           }
         }
 
@@ -155,6 +224,7 @@ export class GameRoom {
           timeSinceDamage: 0,
           recentAttackers: new Map()
         });
+        this.syncBotPopulation();
 
         this.send(ws, {
           type: 'welcome',
@@ -167,12 +237,9 @@ export class GameRoom {
       }
 
       case 'bot_config': {
-        const canEditBots = id === this.hostId || this.hostId === null || this.phase === 'lobby';
+        const canEditBots = id === this.hostId || this.hostId === null;
         if (canEditBots) {
-          this.botConfig = {
-            count: clamp(Math.round(msg.botConfig.count), 0, 10),
-            difficulty: msg.botConfig.difficulty
-          };
+          this.applyBotConfig(msg.botConfig);
           this.syncBotPopulation();
         }
         if (msg.startMatch) {
@@ -237,6 +304,7 @@ export class GameRoom {
   private removePlayer(id: string): void {
     if (!this.entities.has(id)) return;
     this.entities.delete(id);
+    this.syncBotPopulation();
 
     if (this.hostId === id) {
       const nextHuman = Array.from(this.entities.values()).find((e) => !e.state.isBot);
@@ -250,7 +318,10 @@ export class GameRoom {
 
   private syncBotPopulation(): void {
     const currentBots = Array.from(this.entities.values()).filter((e) => e.state.isBot);
-    const diff = this.botConfig.count - currentBots.length;
+    const target = this.botConfig.fill
+      ? Math.max(0, this.botConfig.count - this.getHumanCount())
+      : this.botConfig.count;
+    const diff = target - currentBots.length;
 
     if (diff > 0) {
       for (let i = 0; i < diff; i++) {
@@ -716,7 +787,7 @@ export class GameRoom {
     this.broadcast(payload);
   }
 
-  private send(ws: WebSocket | null, msg: ServerToClientMessage): void {
+  private send(ws: RoomSocket | null, msg: ServerToClientMessage): void {
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify(msg));
   }

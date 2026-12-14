@@ -4,7 +4,8 @@ import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockCont
 import { BASE_FOV, PHYSICS, WEAPONS } from '../shared/constants.ts';
 import { clamp, getEyePosition, getLookDirection } from '../shared/physics.ts';
 import type {
-  BotDifficulty,
+  BotConfig,
+  ConnectRequest,
   DiscoveredLanServer,
   EntityState,
   RoomSettings,
@@ -20,7 +21,9 @@ import { RemoteAvatar } from './game/RemoteAvatar.ts';
 import { SpatialAudio } from './game/SpatialAudio.ts';
 import { ViewModel } from './game/ViewModel.ts';
 import { discoverLanServers, rememberLanHost } from './network/LanScanner.ts';
+import { createLocalSocket } from './network/LocalRoom.ts';
 import { NetClient } from './network/NetClient.ts';
+import { createRoom } from './network/RoomApi.ts';
 
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -38,9 +41,7 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
 
   const [nickname, setNickname] = useState('Operador_01');
-  const [serverHost, setServerHost] = useState(window.location.host);
-  const [botCount, setBotCount] = useState(4);
-  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('normal');
+  const [netError, setNetError] = useState<string | null>(null);
   const [sensitivity, setSensitivity] = useState(1.0);
   const [quality, setQuality] = useState<QualityPreset>('high');
 
@@ -72,8 +73,7 @@ export default function App() {
   const showLobbyRef = useRef(true);
   const connectedRef = useRef(false);
   const sensRef = useRef(1.0);
-  const pendingStartAfterJoinRef = useRef(false);
-  const botConfigRef = useRef({ count: 4, difficulty: 'normal' as BotDifficulty });
+  const pendingStartAfterJoinRef = useRef<BotConfig | null>(null);
   const spawnOrientationSetRef = useRef(false);
 
   const inputSeqRef = useRef(0);
@@ -119,10 +119,6 @@ export default function App() {
   }, [sensitivity]);
 
   useEffect(() => {
-    botConfigRef.current = { count: botCount, difficulty: botDifficulty };
-  }, [botCount, botDifficulty]);
-
-  useEffect(() => {
     if (rendererRef.current) {
       rendererRef.current.setQuality(quality);
     }
@@ -133,13 +129,6 @@ export default function App() {
     try {
       const servers = await discoverLanServers(activeSweep);
       setDiscoveredServers(servers);
-      if (servers.length > 0 && !connectedRef.current) {
-        const preferred = servers.find((s) => !s.isCurrentServer) ?? servers[0];
-        setServerHost((prev) => {
-          if (servers.some((s) => s.connectHost === prev)) return prev;
-          return preferred ? preferred.connectHost : prev;
-        });
-      }
     } finally {
       setScanningLan(false);
     }
@@ -231,16 +220,17 @@ export default function App() {
     const net = new NetClient({
       onWelcome: (id, r) => {
         setConnected(true);
+        setNetError(null);
         setPlayerId(id);
         setRoom(r);
         spawnOrientationSetRef.current = false;
         if (pendingStartAfterJoinRef.current) {
-          pendingStartAfterJoinRef.current = false;
           net.send({
             type: 'bot_config',
-            botConfig: botConfigRef.current,
+            botConfig: pendingStartAfterJoinRef.current,
             startMatch: true
           });
+          pendingStartAfterJoinRef.current = null;
           setInMatch(true);
           setShowLobby(false);
           requestAnimationFrame(() => requestLockSafe());
@@ -339,6 +329,9 @@ export default function App() {
         }
       },
       onDisconnect: () => {
+        if (!connectedRef.current) {
+          setNetError((prev) => prev ?? 'No se pudo conectar con el servidor');
+        }
         setConnected(false);
         setPlayerId(null);
         setInMatch(false);
@@ -347,7 +340,8 @@ export default function App() {
         if (document.pointerLockElement) {
           document.exitPointerLock();
         }
-      }
+      },
+      onError: (message) => setNetError(message)
     });
     netRef.current = net;
 
@@ -964,56 +958,59 @@ export default function App() {
     };
   }, [requestLockSafe]);
 
-  const handleConnect = useCallback(() => {
-    audioRef.current?.unlock();
-    rememberLanHost(serverHost);
-    pendingStartAfterJoinRef.current = false;
-    netRef.current?.connect(serverHost, nickname, {
-      count: botCount,
-      difficulty: botDifficulty
-    });
-  }, [serverHost, nickname, botCount, botDifficulty]);
+  const handleConnect = useCallback(
+    (req: ConnectRequest) => {
+      const net = netRef.current;
+      if (!net) return;
+      audioRef.current?.unlock();
+      if (req.host !== null) rememberLanHost(req.host);
+      setNetError(null);
+      spawnOrientationSetRef.current = false;
+      pendingStartAfterJoinRef.current = req.startNow ? req.botConfig : null;
+      void (async () => {
+        try {
+          if (req.host === null) {
+            net.connect('', nickname, req.botConfig, { socket: createLocalSocket() });
+            return;
+          }
+          const room = req.create ? await createRoom(req.host, req.create) : req.room;
+          net.connect(req.host, nickname, req.botConfig, { room });
+        } catch (err) {
+          setNetError(err instanceof Error ? err.message : 'Error de conexion');
+        }
+      })();
+    },
+    [nickname]
+  );
 
   const handleStartMatch = useCallback(() => {
+    if (!room) return;
     audioRef.current?.unlock();
     spawnOrientationSetRef.current = false;
     netRef.current?.send({
       type: 'bot_config',
-      botConfig: { count: botCount, difficulty: botDifficulty },
+      botConfig: room.botConfig,
       startMatch: true
     });
     setInMatch(true);
     setShowLobby(false);
     requestAnimationFrame(() => requestLockSafe());
-  }, [botCount, botDifficulty, requestLockSafe]);
+  }, [room, requestLockSafe]);
 
-  const handleQuickPlay = useCallback(() => {
-    audioRef.current?.unlock();
-    rememberLanHost(serverHost);
+  const handleLeaveRoom = useCallback(() => {
+    netRef.current?.disconnect();
+    pendingStartAfterJoinRef.current = null;
     spawnOrientationSetRef.current = false;
-    pendingStartAfterJoinRef.current = true;
-    netRef.current?.connect(serverHost, nickname, {
-      count: botCount,
-      difficulty: botDifficulty
-    });
-  }, [serverHost, nickname, botCount, botDifficulty]);
-
-  const handleSelectLanServer = useCallback(
-    (srv: DiscoveredLanServer, autoConnect?: boolean) => {
-      setServerHost(srv.connectHost);
-      rememberLanHost(srv.connectHost);
-      if (autoConnect) {
-        audioRef.current?.unlock();
-        spawnOrientationSetRef.current = false;
-        pendingStartAfterJoinRef.current = true;
-        netRef.current?.connect(srv.connectHost, nickname, {
-          count: botCount,
-          difficulty: botDifficulty
-        });
-      }
-    },
-    [nickname, botCount, botDifficulty]
-  );
+    setConnected(false);
+    setPlayerId(null);
+    setRoom(null);
+    setInMatch(false);
+    setShowLobby(true);
+    setNetError(null);
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+  }, []);
 
   const handleRespawnClick = useCallback(() => {
     spawnOrientationSetRef.current = false;
@@ -1054,22 +1051,16 @@ export default function App() {
           discoveredServers={discoveredServers}
           scanningLan={scanningLan}
           onScanLan={() => void scanLan(true)}
-          onSelectLanServer={handleSelectLanServer}
           nickname={nickname}
           setNickname={setNickname}
-          serverHost={serverHost}
-          setServerHost={setServerHost}
-          botCount={botCount}
-          setBotCount={setBotCount}
-          botDifficulty={botDifficulty}
-          setBotDifficulty={setBotDifficulty}
           sensitivity={sensitivity}
           setSensitivity={setSensitivity}
           quality={quality}
           setQuality={setQuality}
           onConnect={handleConnect}
           onStartMatch={handleStartMatch}
-          onQuickPlay={handleQuickPlay}
+          onLeaveRoom={handleLeaveRoom}
+          lastError={netError}
         />
       )}
 

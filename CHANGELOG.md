@@ -1,3 +1,14 @@
+## [0.3.0] - 2026-12-14
+
+### Added
+- Menu principal con tres modos separados: Practica, LAN y Online.
+- Practica con bots, en el navegador (sin servidor) o en un servidor como sala privada.
+- Modo Online: servidor multi-sala con lista de salas publicas, salas privadas por codigo y creacion de salas.
+- Bots de relleno en LAN y Online: ocupan los huecos hasta el tamano de partida y se retiran al entrar humanos.
+
+### Changed
+- La sala LAN por defecto y el autodescubrimiento se conservan dentro del menu LAN.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

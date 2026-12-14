@@ -109,12 +109,46 @@ export interface WaypointNode {
   isCover?: boolean;
 }
 
+export type RoomVisibility = 'public' | 'private';
+
 export interface BotConfig {
+  // fill: count is the match size N and bots = max(0, N - humans); otherwise fixed bots
   count: number;
   difficulty: BotDifficulty;
+  fill?: boolean;
+}
+
+export interface RoomListing {
+  id: string;
+  name: string;
+  visibility: RoomVisibility;
+  playerCount: number;
+  maxPlayers: number;
+  botCount: number;
+  phase: MatchPhase;
+}
+
+export interface CreateRoomOptions {
+  name: string;
+  visibility: RoomVisibility;
+  maxPlayers: number;
+  botConfig: BotConfig;
+}
+
+// host null = local in-browser simulation (client only)
+export interface ConnectRequest {
+  host: string | null;
+  room: string | null;
+  create?: CreateRoomOptions;
+  botConfig: BotConfig;
+  startNow: boolean;
 }
 
 export interface RoomSettings {
+  roomId: string;
+  roomName: string;
+  visibility: RoomVisibility;
+  maxPlayers: number;
   phase: MatchPhase;
   hostId: string | null;
   botConfig: BotConfig;

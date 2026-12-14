@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { WebSocketServer } from 'ws';
-import { SERVER_PORT, TICK_DT } from './shared/constants.ts';
-import { GameRoom } from './server/GameRoom.ts';
+import { SERVER_PORT } from './shared/constants.ts';
+import { createTickLoop } from './shared/tickLoop.ts';
+import { RoomManager } from './server/RoomManager.ts';
 import { LanDiscoveryService } from './server/LanDiscovery.ts';
 
 function getLanIPv4Addresses(): string[] {
@@ -41,8 +42,32 @@ async function startServer() {
   const app = express();
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
-  const room = new GameRoom(PORT, lanUrls);
+  const manager = new RoomManager(PORT, lanUrls);
+  const room = manager.defaultRoom;
   const lanDiscovery = new LanDiscoveryService(PORT, lanIps, room);
+
+  app.use('/api/rooms', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/rooms', (_req, res) => {
+    res.json({ rooms: manager.listPublic() });
+  });
+
+  app.post('/api/rooms', express.json(), (req, res) => {
+    try {
+      res.json({ id: manager.create(req.body ?? {}).getListing().id });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Solicitud invalida' });
+    }
+  });
 
   app.get('/api/room-info', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -71,8 +96,15 @@ async function startServer() {
     res.json({ servers });
   });
 
-  wss.on('connection', (ws) => {
-    room.handleConnection(ws);
+  wss.on('connection', (ws, req) => {
+    const roomId = new URL(req.url ?? '', 'http://x').searchParams.get('room');
+    const target = roomId ? manager.get(roomId) : room;
+    if (!target || target.isFull()) {
+      ws.send(JSON.stringify({ type: 'error', message: target ? 'Sala llena' : 'Sala no encontrada' }));
+      ws.close();
+      return;
+    }
+    target.handleConnection(ws);
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -92,20 +124,7 @@ async function startServer() {
     }
   }
 
-  let lastTimeNs = process.hrtime.bigint();
-  let accumulator = 0;
-
-  setInterval(() => {
-    const nowNs = process.hrtime.bigint();
-    const elapsedSec = Number(nowNs - lastTimeNs) / 1e9;
-    lastTimeNs = nowNs;
-
-    accumulator += Math.min(elapsedSec, 0.1);
-    while (accumulator >= TICK_DT) {
-      room.step();
-      accumulator -= TICK_DT;
-    }
-  }, 4);
+  setInterval(createTickLoop(() => manager.stepAll()), 4);
 
   server.listen(PORT, '0.0.0.0', () => {
     lanDiscovery.start();
