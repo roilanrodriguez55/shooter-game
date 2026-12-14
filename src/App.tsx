@@ -207,6 +207,7 @@ export default function App() {
     controlsRef.current = controls;
 
     const remoteAvatars = new Map<string, RemoteAvatar>();
+    const remoteReloading = new Set<string>();
     const keys = new Set<string>();
     let footstepTimer = 0;
     let sprintStridePhase = 0;
@@ -313,6 +314,12 @@ export default function App() {
         window.setTimeout(() => {
           setKillfeed((prev) => prev.filter((item) => item.uid !== uid));
         }, 5500);
+
+        const victim =
+          ev.victimId === net.playerId
+            ? undefined
+            : net.getAllEntities().find((e) => e.id === ev.victimId);
+        audio.playDeath(victim?.pos);
 
         if (ev.killerId === net.playerId) {
           audio.playKillConfirm();
@@ -908,6 +915,11 @@ export default function App() {
             gameRenderer.scene.add(avatar.group);
           }
           avatar.applyState(r, dt);
+          if (r.reloading && !remoteReloading.has(r.id)) {
+            audio.playReload(r.activeWeapon, r.pos);
+          }
+          if (r.reloading) remoteReloading.add(r.id);
+          else remoteReloading.delete(r.id);
         }
         for (const [id, avatar] of remoteAvatars.entries()) {
           if (!activeIds.has(id)) {

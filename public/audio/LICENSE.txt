@@ -1,0 +1,5 @@
+All files CC0 (public domain), from OpenGameArt.org:
+reload_rifle.wav  - "gun reload sounds" by SpringySpringo (assaultriflereload1.wav)
+reload_pistol.wav - "gun reload sounds" by SpringySpringo (gunreload1.wav)
+death_0.ogg       - "5 hit sounds dying" (die1.ogg)
+death_1/2/4.ogg   - "death sounds 0" by exewin (1.ogg, 2.ogg, 4.ogg)

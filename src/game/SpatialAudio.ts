@@ -4,7 +4,16 @@ import type { SurfaceMaterial, Vec3, WeaponId } from '../../shared/types.ts';
 const _listenerPos = new THREE.Vector3();
 const _listenerFwd = new THREE.Vector3();
 
+// Real CC0 recordings in public/audio (see LICENSE.txt there)
+const DEATH_FILES = [0, 1, 2, 4];
+const SAMPLE_FILES: [string, string][] = [
+  ['reload_rifle', 'reload_rifle.wav'],
+  ['reload_pistol', 'reload_pistol.wav'],
+  ...DEATH_FILES.map((i): [string, string] => [`death_${i}`, `death_${i}.ogg`])
+];
+
 export class SpatialAudio {
+  private samples = new Map<string, AudioBuffer>();
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private masterGain: GainNode | null = null;
@@ -50,6 +59,13 @@ export class SpatialAudio {
       this.reverbNode = reverb;
       this.reverbSend = wetGain;
       this.noiseBuffer = this.createNoiseBuffer(ctx);
+      for (const [name, file] of SAMPLE_FILES) {
+        fetch(`/audio/${file}`)
+          .then((r) => r.arrayBuffer())
+          .then((b) => ctx.decodeAudioData(b))
+          .then((buf) => this.samples.set(name, buf))
+          .catch((e) => console.warn(`audio sample ${file} failed`, e));
+      }
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -118,6 +134,7 @@ export class SpatialAudio {
         wetTap.gain.value = reverbAmount;
         localNode.connect(wetTap);
         wetTap.connect(this.reverbNode);
+        this.releaseLater(localNode, wetTap);
         return localNode;
       }
       return this.dryBus;
@@ -139,8 +156,16 @@ export class SpatialAudio {
       wetTap.gain.value = reverbAmount;
       panner.connect(wetTap);
       wetTap.connect(this.reverbNode);
+      this.releaseLater(wetTap);
     }
+    this.releaseLater(panner);
     return panner;
+  }
+
+  // Per-sound nodes stay wired to the shared buses forever otherwise; HRTF panners pile up
+  // until the audio thread can't render in real time and the sound drops out.
+  private releaseLater(...nodes: AudioNode[]): void {
+    setTimeout(() => nodes.forEach((n) => n.disconnect()), 2500);
   }
 
   private playFilteredNoiseBurst(
@@ -317,23 +342,20 @@ export class SpatialAudio {
     );
   }
 
-  public playReload(weaponId: WeaponId = 'rifle'): void {
-    if (!this.ctx || !this.dryBus || this.ctx.state !== 'running') return;
-    const dest = this.createPanner(undefined, 0.1);
-    const scale = weaponId === 'pistol' ? 0.68 : 1.0;
+  public playReload(weaponId: WeaponId = 'rifle', pos?: Vec3): void {
+    this.playSample(`reload_${weaponId}`, pos, 0.1, pos ? 0.8 : 1);
+  }
 
-    // 1. Mag catch release click + polymer mag sliding out
-    this.playFilteredNoiseBurst(dest, 0.12 * scale, 0.025, 'highpass', 2600, 1900, 1.8, 0.22);
-    this.playFilteredNoiseBurst(dest, 0.18 * scale, 0.14 * scale, 'bandpass', 1400, 820, 2.0, 0.16);
-
-    // 2. Fresh magazine sliding in + firm magwell lock thud
-    this.playFilteredNoiseBurst(dest, 0.78 * scale, 0.12 * scale, 'bandpass', 950, 1550, 1.6, 0.15);
-    this.playFilteredNoiseBurst(dest, 0.94 * scale, 0.04, 'lowpass', 520, 180, 1.2, 0.34);
-    this.playFilteredNoiseBurst(dest, 0.94 * scale, 0.024, 'bandpass', 2800, 1600, 2.2, 0.24);
-
-    // 3. Charging handle / slide rack back & snap forward
-    this.playFilteredNoiseBurst(dest, 1.14 * scale, 0.075, 'bandpass', 2300, 3400, 1.5, 0.2);
-    this.playFilteredNoiseBurst(dest, 1.24 * scale, 0.05, 'bandpass', 3100, 1100, 1.3, 0.3);
+  private playSample(name: string, pos: Vec3 | undefined, reverb: number, gain: number): void {
+    const buffer = this.samples.get(name);
+    if (!this.ctx || !buffer || this.ctx.state !== 'running') return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    const g = this.ctx.createGain();
+    g.gain.value = gain;
+    src.connect(g);
+    g.connect(this.createPanner(pos, reverb));
+    src.start();
   }
 
   public playEquip(weaponId: WeaponId): void {
@@ -474,6 +496,10 @@ export class SpatialAudio {
     gain.connect(this.dryBus);
     osc.start(now);
     osc.stop(now + 0.06);
+  }
+
+  public playDeath(pos?: Vec3): void {
+    this.playSample(`death_${DEATH_FILES[Math.floor(Math.random() * DEATH_FILES.length)]}`, pos, 0.3, pos ? 0.9 : 1);
   }
 
   public playKillConfirm(): void {
